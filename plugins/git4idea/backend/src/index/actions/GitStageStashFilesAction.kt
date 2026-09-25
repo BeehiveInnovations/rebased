@@ -6,6 +6,7 @@ import com.intellij.ide.util.PropertiesComponent
 import com.intellij.notification.NotificationAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.MessageDialogBuilder
 import com.intellij.openapi.vcs.FilePath
 import com.intellij.openapi.vcs.VcsException
 import com.intellij.openapi.vcs.VcsNotifier
@@ -96,6 +97,17 @@ object GitStashOperation : StagingAreaOperation {
 }
 
 class GitStageStashFilesAction : StagingAreaOperationAction(GitStashOperation) {
+  /** Confirms the selected files before saving documents or starting the stash operation. */
+  override fun perform(project: Project, nodes: List<GitFileStatusNode>) {
+    val confirmed = MessageDialogBuilder.okCancel(GitBundle.message("stash.files.confirmation.title"),
+                                                 GitBundle.message("stash.files.confirmation.message"))
+      .yesText(GitBundle.message("stash.action.name"))
+      .ask(project)
+    if (!confirmed) return
+
+    super.perform(project, nodes)
+  }
+
   override fun update(e: AnActionEvent) {
     val project = e.project
     if (project != null &&
