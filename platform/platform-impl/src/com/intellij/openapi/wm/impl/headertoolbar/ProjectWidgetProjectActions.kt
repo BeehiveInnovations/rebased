@@ -16,6 +16,7 @@ import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.text.NaturalComparator
+import com.intellij.ui.AnimatedIcon
 import com.intellij.ui.IdeUICustomization
 import java.util.function.Predicate
 
@@ -61,6 +62,9 @@ internal fun createProjectWidgetProjectActions(
         ProjectWidgetSection.Recent -> customization.projectMessage("project.widget.recent.projects")
       }
       add(Separator.create(title))
+      if (section == ProjectWidgetSection.Pinned && ProjectWidgetPinnedProjectsUpdater.EP_NAME.extensionList.isNotEmpty()) {
+        add(UpdatePinnedProjectsAction(sortedPins.map { it.projectPath }))
+      }
       for (action in projects) {
         // Provider actions keep their own identity and behavior; their display paths are not saved-project keys.
         add(if (action is ReopenProjectAction) ProjectWidgetProjectAction(action, section, manager) else action)
@@ -73,9 +77,16 @@ internal fun createProjectWidgetProjectActions(
 internal class ProjectWidgetProjectAction(
   val projectAction: ReopenProjectAction,
   section: ProjectWidgetSection,
-  manager: RecentProjectsManagerBase,
+  private val manager: RecentProjectsManagerBase,
 ) : AnActionWrapper(projectAction), ProjectToolbarWidgetPresentable by projectAction {
   val rowKey = ProjectWidgetRowKey(projectAction.projectPath, section)
+  override val status: ProjectStatus?
+    get() = (if (manager.isProjectPinned(projectAction.projectPath)) {
+      ProjectWidgetPinnedProjectsUpdater.EP_NAME.extensionList
+        .firstNotNullOfOrNull { it.getProjectStatus(projectAction.projectPath) }
+    }
+    else null) ?: projectAction.status
+
   private val inlineActions: List<AnAction> = buildList {
     add(PinProjectAction(projectAction.projectPath, manager))
     when (section) {
@@ -147,4 +158,47 @@ private class RemoveRecentProjectAction(
   private fun canRemove(): Boolean = manager.hasPath(projectAction.projectPath) &&
                                      !manager.isProjectPinned(projectAction.projectPath) &&
                                      !OpenProjectSelectionPredicateSupplier.getInstance().getPredicate().test(projectAction)
+}
+
+/** Triggers a background fetch-and-update pass for all pinned projects while keeping the popup open. */
+internal class UpdatePinnedProjectsAction(private val pinnedProjectPaths: List<String>) : AnAction(), DumbAware {
+  init {
+    templatePresentation.keepPopupOnPerform = KeepPopupOnPerform.Always
+  }
+
+  override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
+
+  override fun update(e: AnActionEvent) {
+    val updaters = ProjectWidgetPinnedProjectsUpdater.EP_NAME.extensionList
+    if (updaters.isEmpty() || pinnedProjectPaths.isEmpty()) {
+      e.presentation.isEnabledAndVisible = false
+      return
+    }
+    val running = updaters.any { it.isUpdateRunning }
+    val progressText = updaters.firstNotNullOfOrNull { it.runningProgressText }
+    val customization = IdeUICustomization.getInstance()
+    e.presentation.isVisible = true
+    e.presentation.isEnabled = !running
+    e.presentation.text = if (running) {
+      progressText ?: customization.projectMessage("project.widget.updating.pinned.projects")
+    }
+    else {
+      customization.projectMessage("project.widget.update.pinned.projects")
+    }
+    e.presentation.description = customization.projectMessage("project.widget.update.pinned.projects.description")
+    e.presentation.icon = if (running) AnimatedIcon.Default.INSTANCE else AllIcons.Actions.CheckOut
+  }
+
+  override fun actionPerformed(e: AnActionEvent) {
+    if (pinnedProjectPaths.isEmpty()) return
+    for (updater in ProjectWidgetPinnedProjectsUpdater.EP_NAME.extensionList) {
+      if (!updater.isUpdateRunning) {
+        updater.updatePinnedProjects(e.project, pinnedProjectPaths)
+      }
+    }
+  }
+
+  override fun equals(other: Any?): Boolean = other is UpdatePinnedProjectsAction
+
+  override fun hashCode(): Int = javaClass.hashCode()
 }

@@ -811,6 +811,7 @@
                         testServiceImplementation="git4idea.commit.signing.GpgAgentPathsLocatorTestFactory"/>
 
     <recentProjectsBranchesProvider implementation="git4idea.repo.GitRecentProjectsBranchesProvider"/>
+    <projectWidgetPinnedProjectsUpdater implementation="git4idea.update.GitPinnedProjectsUpdater"/>
 
     <vcs.taskHandler implementation="git4idea.GitTaskHandler"/>
 

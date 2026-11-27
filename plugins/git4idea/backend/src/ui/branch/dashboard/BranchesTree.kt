@@ -3,8 +3,10 @@ package git4idea.ui.branch.dashboard
 
 import com.intellij.dvcs.DvcsUtil
 import com.intellij.dvcs.branch.GroupingKey
+import com.intellij.dvcs.repo.Repository
 import com.intellij.dvcs.repo.repositoryId
 import com.intellij.dvcs.ui.VcsRepositoryIconsProvider
+import com.intellij.icons.AllIcons
 import com.intellij.ide.dnd.TransferableList
 import com.intellij.ide.dnd.aware.DnDAwareTree
 import com.intellij.ide.util.treeView.TreeState
@@ -41,6 +43,7 @@ import com.intellij.util.containers.FList
 import com.intellij.util.text.matching.MatchedFragment
 import com.intellij.util.text.matching.MatchingMode
 import com.intellij.util.ui.JBUI
+import com.intellij.util.ui.NamedColorUtil
 import com.intellij.util.ui.UIUtil
 import com.intellij.util.ui.launchOnShow
 import com.intellij.util.ui.tree.TreeUtil
@@ -55,6 +58,7 @@ import com.intellij.vcs.git.ui.GitIncomingOutgoingUi
 import com.intellij.vcsUtil.VcsImplUtil
 import git4idea.branch.GitBranchIncomingOutgoingManager
 import git4idea.config.GitVcsSettings
+import git4idea.i18n.GitBundle.message
 import git4idea.repo.GitRepository
 import git4idea.repo.GitRepositoryManager
 import git4idea.ui.branch.dashboard.BranchesDashboardActions.BranchesTreeActionGroup
@@ -101,6 +105,7 @@ internal class BranchesTreeComponent(project: Project) : DnDAwareTree() {
 
     private val incomingLabel = GitIncomingOutgoingUi.createIncomingLabel()
     private val outgoingLabel = GitIncomingOutgoingUi.createOutgoingLabel()
+    private var showConflictIcon = false
 
     override fun customizeCellRenderer(
       tree: JTree,
@@ -113,6 +118,7 @@ internal class BranchesTreeComponent(project: Project) : DnDAwareTree() {
     ) {
       if (value !is BranchTreeNode) return
       val descriptor = value.getNodeDescriptor()
+      showConflictIcon = false
 
       icon = when (descriptor) {
         is BranchNodeDescriptor.Ref -> GitBranchesTreeIconProvider.forRef(
@@ -151,11 +157,36 @@ internal class BranchesTreeComponent(project: Project) : DnDAwareTree() {
         outgoingLabel.size = Dimension(fontMetrics.stringWidth(outgoingLabel.text) + JBUI.scale(1) + outgoingLabel.icon.iconWidth, fontMetrics.height)
         tree.toolTipText = incomingOutgoingState.calcTooltip(GitBranchIncomingOutgoingManager.getInstance(project).lastFetchTime)
       }
+      else if (descriptor is BranchNodeDescriptor.Repository) {
+        incomingLabel.isVisible = false
+        outgoingLabel.isVisible = false
+        val conflictState = repositoryConflictStateLabel(descriptor.repository.state)
+        if (conflictState != null) {
+          append("  $conflictState", SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, NamedColorUtil.getErrorForeground()))
+          showConflictIcon = true
+          val tooltip = message("git.log.branches.repository.state.conflicts.tooltip", descriptor.displayName, conflictState)
+          toolTipText = tooltip
+          tree.toolTipText = tooltip
+        }
+        else {
+          toolTipText = null
+          tree.toolTipText = null
+        }
+      }
       else {
         incomingLabel.isVisible = false
         outgoingLabel.isVisible = false
+        toolTipText = null
         tree.toolTipText = null
       }
+    }
+
+    private fun repositoryConflictStateLabel(state: Repository.State): String? = when (state) {
+      Repository.State.MERGING -> message("git.log.branches.repository.state.merging")
+      Repository.State.REBASING -> message("git.log.branches.repository.state.rebasing")
+      Repository.State.GRAFTING -> message("git.log.branches.repository.state.grafting")
+      Repository.State.REVERTING -> message("git.log.branches.repository.state.reverting")
+      Repository.State.NORMAL, Repository.State.DETACHED -> null
     }
 
     override fun calcFocusedState() = super.calcFocusedState() || searchField?.textEditor?.hasFocus() ?: false
@@ -187,6 +218,11 @@ internal class BranchesTreeComponent(project: Project) : DnDAwareTree() {
         val outIcon = outgoingLabel.icon
         g.translate(xOffset, if (yShifted) 0 else (size.height - outIcon.iconHeight) / 2)
         outgoingLabel.paint(g)
+      }
+
+      if (showConflictIcon) {
+        val conflictIcon = AllIcons.General.Warning
+        conflictIcon.paintIcon(this, g, xOffset + JBUI.scale(2), (size.height - conflictIcon.iconHeight) / 2)
       }
     }
   }

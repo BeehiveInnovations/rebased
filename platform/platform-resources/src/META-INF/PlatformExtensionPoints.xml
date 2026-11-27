@@ -631,6 +631,10 @@
                     interface="com.intellij.openapi.wm.impl.headertoolbar.ProjectWidgetActionsFilter"
                     dynamic="true"/>
 
+    <extensionPoint name="projectWidgetPinnedProjectsUpdater"
+                    interface="com.intellij.openapi.wm.impl.headertoolbar.ProjectWidgetPinnedProjectsUpdater"
+                    dynamic="true"/>
+
     <extensionPoint name="notificationRouter" interface="com.intellij.notification.NotificationRouter" dynamic="true"/>
     <extensionPoint name="usageFilteringRuleCustomizer" interface="com.intellij.usages.rules.UsageFilteringRuleCustomizer" dynamic="true"/>
 

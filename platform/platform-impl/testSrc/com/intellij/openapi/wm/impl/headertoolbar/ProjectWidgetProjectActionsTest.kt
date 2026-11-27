@@ -17,6 +17,7 @@ import com.intellij.openapi.actionSystem.KeepPopupOnPerform
 import com.intellij.openapi.actionSystem.Separator
 import com.intellij.openapi.actionSystem.impl.PresentationFactory
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.ui.TestDialogManager
 import com.intellij.testFramework.replaceService
@@ -295,6 +296,78 @@ internal class ProjectWidgetProjectActionsTest {
     assertEquals(2, opens)
     assertEquals(listOf(action.projectPath), manager.getRecentPaths())
     assertTrue(manager.isProjectPinned(action.projectPath))
+  }
+
+  @Test
+  fun `update all pinned action appears in pinned section and surfaces per-project status`() {
+    val manager = RecentProjectsManagerBase(scope)
+    val alpha = project("Alpha")
+    val beta = project("Beta")
+    val recent = project("Recent")
+    manager.loadState(RecentProjectManagerState().also { state ->
+      state.additionalInfo[alpha.projectPath] = RecentProjectMetaInfo().also { it.pinned = true }
+      state.additionalInfo[beta.projectPath] = RecentProjectMetaInfo().also { it.pinned = true }
+      state.additionalInfo[recent.projectPath] = RecentProjectMetaInfo()
+    })
+
+    var running = false
+    var updatedPaths: List<String> = emptyList()
+    val statuses = mutableMapOf<String, ProjectStatus>()
+    val updater = object : ProjectWidgetPinnedProjectsUpdater {
+      override val isUpdateRunning: Boolean get() = running
+      override val runningProgressText: String? get() = if (running) "Updating Pinned\u2026 (1/2)" else null
+      override fun getProjectStatus(projectPath: String): ProjectStatus? = statuses[projectPath]
+      override fun updatePinnedProjects(sourceProject: Project?, projectPaths: List<String>) {
+        updatedPaths = projectPaths
+      }
+    }
+    ProjectWidgetPinnedProjectsUpdater.EP_NAME.point.registerExtension(updater, disposable)
+
+    val step = popupStep(createProjectWidgetProjectActions(listOf(beta, alpha, recent), Predicate { false }, manager))
+    val updateItem = step.values.first()
+    assertTrue(updateItem.action is UpdatePinnedProjectsAction)
+    assertEquals(pinnedHeading(), updateItem.separatorText)
+    assertEquals(KeepPopupOnPerform.Always, updateItem.keepPopupOnPerform)
+    assertTrue(updateItem.isEnabled)
+
+    step.performActionItem(updateItem, null)
+    assertEquals(listOf(alpha.projectPath, beta.projectPath), updatedPaths)
+
+    statuses[beta.projectPath] = ProjectStatus(isOpened = false, statusText = "Conflicts", progressText = null, tooltip = "Conflict in repo")
+    val betaAction = step.values.map { it.action }.filterIsInstance<ProjectWidgetProjectAction>()
+      .single { it.rowKey.projectPath == beta.projectPath }
+    assertEquals("Conflicts", betaAction.status?.statusText)
+    assertEquals("Conflict in repo", betaAction.status?.tooltip)
+
+    // Unpinning a project clears its pinned-update badge even if the updater map still holds it.
+    manager.setProjectPinned(beta.projectPath, false)
+    assertEquals(null, betaAction.status)
+    manager.setProjectPinned(beta.projectPath, true)
+
+    running = true
+    val runningStep = popupStep(createProjectWidgetProjectActions(listOf(beta, alpha, recent), Predicate { false }, manager))
+    val runningItem = runningStep.values.first()
+    assertTrue(runningItem.action is UpdatePinnedProjectsAction)
+    assertFalse(runningItem.isEnabled)
+    assertEquals("Updating Pinned\u2026 (1/2)", runningItem.text)
+  }
+
+  @Test
+  fun `update all pinned action is omitted when there are no pinned projects`() {
+    val manager = RecentProjectsManagerBase(scope)
+    val recent = project("Recent")
+    manager.loadState(RecentProjectManagerState().also { state ->
+      state.additionalInfo[recent.projectPath] = RecentProjectMetaInfo()
+    })
+    val updater = object : ProjectWidgetPinnedProjectsUpdater {
+      override val isUpdateRunning: Boolean = false
+      override fun getProjectStatus(projectPath: String): ProjectStatus? = null
+      override fun updatePinnedProjects(sourceProject: Project?, projectPaths: List<String>) {}
+    }
+    ProjectWidgetPinnedProjectsUpdater.EP_NAME.point.registerExtension(updater, disposable)
+
+    val actions = createProjectWidgetProjectActions(listOf(recent), Predicate { false }, manager)
+    assertTrue(actions.none { it is UpdatePinnedProjectsAction })
   }
 
   private fun popupStep(actions: List<AnAction>): ProjectWidgetPopupStep {

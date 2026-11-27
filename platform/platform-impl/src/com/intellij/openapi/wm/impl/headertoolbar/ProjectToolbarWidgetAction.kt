@@ -27,6 +27,7 @@ import com.intellij.openapi.actionSystem.Presentation
 import com.intellij.openapi.actionSystem.impl.PresentationFactory
 import com.intellij.openapi.actionSystem.impl.Utils
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
@@ -79,6 +80,7 @@ import kotlinx.coroutines.awaitCancellation
 import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.Nls
 import java.awt.BorderLayout
+import java.awt.Color
 import java.awt.Component
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
@@ -219,11 +221,33 @@ open class ProjectToolbarWidgetAction : ExpandableComboAction(), DumbAware {
     if (result is ListPopupImpl) {
       ClientProperty.put(result.list, AnimatedIcon.ANIMATION_IN_RENDERER_ALLOWED, true)
 
-      ApplicationManager.getApplication().messageBus.connect(result).subscribe(RecentProjectsManager.RECENT_PROJECTS_CHANGE_TOPIC, object : RecentProjectsChange {
+      val app = ApplicationManager.getApplication()
+      val connection = app.messageBus.connect(result)
+      connection.subscribe(RecentProjectsManager.RECENT_PROJECTS_CHANGE_TOPIC, object : RecentProjectsChange {
         override fun change() {
           refreshProjectActions(result, event)
         }
       })
+      connection.subscribe(
+        ProjectWidgetPinnedProjectsUpdater.STATE_CHANGE_TOPIC,
+        ProjectWidgetPinnedProjectsUpdater.StateChangeListener {
+          app.invokeLater({
+            if (!result.isDisposed) {
+              refreshProjectActions(result, event)
+            }
+          }, ModalityState.any())
+        },
+      )
+
+      val pinnedPaths = step.values.mapNotNull { item ->
+        val projectAction = item.action as? ProjectWidgetProjectAction ?: return@mapNotNull null
+        projectAction.rowKey.projectPath.takeIf { projectAction.rowKey.section == ProjectWidgetSection.Pinned }
+      }
+      if (pinnedPaths.isNotEmpty()) {
+        for (updater in ProjectWidgetPinnedProjectsUpdater.EP_NAME.extensionList) {
+          updater.refreshStatuses(pinnedPaths)
+        }
+      }
     }
 
     return result
@@ -394,6 +418,7 @@ private class ProjectWidgetRenderer(private val inlineActionsSupport: PopupInlin
     activeButtonIndex: Int?,
   ): JComponent {
     val action = value.action as ProjectToolbarWidgetPresentable
+    val projectStatus = action.status
     val support = inlineActionsSupport
     val savedProjectButtons = if (action is ProjectWidgetProjectAction && support.hasExtraButtons(value)) {
       support.createExtraButtons(value, true, activeButtonIndex ?: -1)
@@ -405,6 +430,7 @@ private class ProjectWidgetRenderer(private val inlineActionsSupport: PopupInlin
     val iconComponent = if (isSelected && savedProjectButtons.size > 1) savedProjectButtons[1]
     else JLabel(if (action is ProjectWidgetProjectAction) IconUtil.toSize(projectIcon, iconSize, iconSize) else projectIcon)
     lateinit var nameLbl: JLabel
+    var statusLbl: JLabel? = null
     var providerPathLbl: JLabel? = null
     var projectPathLbl: JLabel? = null
 
@@ -425,14 +451,15 @@ private class ProjectWidgetRenderer(private val inlineActionsSupport: PopupInlin
                   foreground = if (isSelected) NamedColorUtil.getListSelectionForeground(true) else UIUtil.getListForeground()
                 }.component
 
-              val projectStatus = action.status
               if (projectStatus?.statusText != null) {
-                label(projectStatus.statusText)
-                  .customize(rowGaps.copy(left = 4, right = 8))
+                statusLbl = label(projectStatus.statusText)
+                  .customize(rowGaps.copy(left = 6, right = 8))
                   .applyToComponent {
+                    icon = projectStatus.statusIcon
+                    iconTextGap = JBUI.scale(4)
                     font = JBFont.smallOrNewUiMedium()
-                    foreground = UIUtil.getLabelInfoForeground()
-                  }
+                    foreground = projectStatus.statusForeground ?: UIUtil.getLabelInfoForeground()
+                  }.component
               }
 
               val hasSubmenuArrow = value.isEnabled && action is ActionGroup && !value.isSubstepSuppressed
@@ -535,6 +562,15 @@ private class ProjectWidgetRenderer(private val inlineActionsSupport: PopupInlin
 
     AccessibleContextUtil.setCombinedName(result, nameLbl, " - ", providerPathLbl, " - ", projectPathLbl)
     AccessibleContextUtil.setCombinedDescription(result, nameLbl, " - ", providerPathLbl, " - ", projectPathLbl)
+    statusLbl?.text?.takeIf { it.isNotEmpty() }?.let { statusText ->
+      result.accessibleContext.accessibleName = AccessibleContextUtil.combineAccessibleStrings(
+        result.accessibleContext.accessibleName, " - ", statusText,
+      )
+      result.accessibleContext.accessibleDescription = AccessibleContextUtil.combineAccessibleStrings(
+        result.accessibleContext.accessibleDescription, " - ", statusText,
+      )
+    }
+    result.toolTipText = projectStatus?.tooltip
     if (activeButtonIndex != null && activeButtonIndex < support.calcExtraButtonsCount(value)) {
       val buttonText = support.getToolTipText(value, activeButtonIndex)
       result.toolTipText = buttonText
@@ -582,10 +618,13 @@ interface ProjectToolbarWidgetPresentable {
 }
 
 @ApiStatus.Internal
-class ProjectStatus(
+class ProjectStatus @JvmOverloads constructor(
   val isOpened: Boolean,
   val statusText: @Nls String?,
   val progressText: @Nls String?,
+  val statusIcon: Icon? = null,
+  val statusForeground: Color? = null,
+  val tooltip: @Nls String? = null,
 )
 
 private fun MutableList<in Icon>.addGap() {

@@ -237,6 +237,66 @@ class GitBranchesTreeActionsForSelectionTest : GitBranchesTreeTest() {
     assertActions(expected = listOf())
   }
 
+  fun `test multi-selected repositories show update and fetch actions`() = branchesTreeTest(groupByRepos = true) {
+    multiRepoTreeState()
+
+    select(
+      BranchesTreeNodeMatchers.repositoryMatcher(repo1),
+      BranchesTreeNodeMatchers.repositoryMatcher(repo2),
+    )
+
+    assertActions(expected = listOf(
+      isEnabledAndVisible<BranchesDashboardActions.UpdateSelectedRepositoriesAction>(),
+      isEnabledAndVisible<BranchesDashboardActions.FetchSelectedRepositoriesAction>(),
+    ))
+
+    val selection = BranchesTreeSelection(tree.selectionPaths)
+    assertEquals(listOf(repo1, repo2), selection.selectedRepositories)
+
+    val toolbarUpdate = BranchesDashboardActions.UpdateSelectedBranchAction()
+    val toolbarEvent = simpleEvent()
+    toolbarUpdate.update(toolbarEvent)
+    assertTrue(toolbarEvent.presentation.isVisible)
+    assertTrue(toolbarEvent.presentation.isEnabled)
+  }
+
+  fun `test selected repositories without tracking info disable update but keep fetch enabled`() = branchesTreeTest(groupByRepos = true) {
+    multiRepoTreeState()
+    repo1.branchTrackInfos = emptyList()
+    repo2.branchTrackInfos = emptyList()
+
+    select(
+      BranchesTreeNodeMatchers.repositoryMatcher(repo1),
+      BranchesTreeNodeMatchers.repositoryMatcher(repo2),
+    )
+
+    assertActions(expected = listOf(
+      isDisabledAndVisible<BranchesDashboardActions.UpdateSelectedRepositoriesAction>(),
+      isEnabledAndVisible<BranchesDashboardActions.FetchSelectedRepositoriesAction>(),
+    ))
+  }
+
+  fun `test selected repository without remotes hides update and fetch actions`() = branchesTreeTest(groupByRepos = true) {
+    multiRepoTreeState()
+    repo1.remotes = emptyList()
+    repo1.branchTrackInfos = emptyList()
+
+    select(BranchesTreeNodeMatchers.repositoryMatcher(repo1))
+
+    assertActions(expected = listOf())
+  }
+
+  fun `test mixed repository and branch selection shows no actions`() = branchesTreeTest(groupByRepos = true) {
+    multiRepoTreeState()
+
+    select(
+      BranchesTreeNodeMatchers.repositoryMatcher(repo1),
+      BranchesTreeNodeMatchers.branchMatcher(local = true, shortName = "main"),
+    )
+
+    assertActions(expected = listOf())
+  }
+
   private fun GitBranchesTreeTestContext.assertActions(expected: List<ActionState>) {
     val rootActions = BranchActionsBuilder.build(simpleEvent())?.getChildren(simpleEvent())
 
@@ -338,11 +398,38 @@ class GitBranchesTreeActionsForSelectionTest : GitBranchesTreeTest() {
     repo1.remoteBranchesWithHashes = listOf(remoteOriginMain, remoteNotOriginMain, remoteAnother).associateWith { HashImpl.build("0".repeat(40)) }
     repo1.updateWorkingTrees()
   }
+
+  private fun GitBranchesTreeTestContext.multiRepoTreeState() {
+    val localMain = GitLocalBranch("main")
+    val remoteOriginMain = GitStandardRemoteBranch(ORIGIN, "main")
+
+    setRawState(
+      localBranches = listOf(
+        branchInfo(localMain, repositories = listOf(repo1, repo2), isCurrent = true),
+      ),
+      remoteBranches = listOf(
+        branchInfo(remoteOriginMain, repositories = listOf(repo1, repo2)),
+      ),
+      expanded = true,
+    )
+
+    for (repo in listOf(repo1, repo2)) {
+      repo.currentBranch = localMain
+      repo.remotes = listOf(ORIGIN)
+      repo.branchTrackInfos = listOf(GitBranchTrackInfo(localMain, remoteOriginMain, false))
+      repo.remoteBranchesWithHashes = mapOf(remoteOriginMain to HashImpl.build("0".repeat(40)))
+      repo.updateWorkingTrees()
+    }
+  }
 }
 
 private typealias BranchesTreeNodeMatcher = (BranchNodeDescriptor) -> Boolean
 
 private object BranchesTreeNodeMatchers {
+  fun repositoryMatcher(repository: MockGitRepository): BranchesTreeNodeMatcher = {
+    it is BranchNodeDescriptor.Repository && it.repository == repository
+  }
+
   fun branchMatcher(shortName: String? = null, local: Boolean? = null): BranchesTreeNodeMatcher = matcher@{
     if (it is BranchNodeDescriptor.Branch) {
       if (shortName != null && shortName != it.branchInfo.branchName) return@matcher false

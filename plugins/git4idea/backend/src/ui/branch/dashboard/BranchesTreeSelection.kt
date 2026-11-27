@@ -18,6 +18,12 @@ internal class BranchesTreeSelection(selectionPaths: Array<TreePath>?) {
   val selectedRefs: List<RefInfo>
     get() = selectedNodeDescriptors.mapNotNull { (it as? BranchNodeDescriptor.Ref)?.refInfo }
 
+  val selectedRepositories: List<GitRepository>
+    get() = selectedNodeDescriptors.mapNotNull { (it as? BranchNodeDescriptor.Repository)?.repository }.distinct()
+
+  val onlyRepositoriesSelected: Boolean
+    get() = selectedNodeDescriptors.isNotEmpty() && selectedNodeDescriptors.all { it is BranchNodeDescriptor.Repository }
+
   val headSelected: Boolean
     get() = selectedNodeDescriptors.any { it == BranchNodeDescriptor.Head }
 

@@ -21,6 +21,8 @@ import com.intellij.openapi.actionSystem.ToggleAction
 import com.intellij.openapi.application.ApplicationBundle
 import com.intellij.openapi.components.service
 import com.intellij.openapi.keymap.KeymapUtil
+import com.intellij.openapi.progress.ProgressIndicator
+import com.intellij.openapi.progress.Task
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
@@ -32,6 +34,7 @@ import com.intellij.vcs.log.impl.VcsProjectLog
 import com.intellij.vcs.log.ui.VcsLogInternalDataKeys
 import com.intellij.vcs.log.util.VcsLogUtil.HEAD
 import git4idea.GitRemoteBranch
+import git4idea.GitVcs
 import git4idea.actions.branch.GitBranchActionsUtil.calculateNewBranchInitialName
 import git4idea.branch.GitBranchType
 import git4idea.branch.GitBranchUtil
@@ -39,6 +42,7 @@ import git4idea.branch.GitBrancher
 import git4idea.branch.GitRefType
 import git4idea.commands.Git
 import git4idea.config.GitVcsSettings
+import git4idea.fetch.GitFetchResult
 import git4idea.fetch.GitFetchSupport
 import git4idea.i18n.GitBundle.message
 import git4idea.i18n.GitBundleExtensions.messagePointer
@@ -48,12 +52,15 @@ import git4idea.remote.removeRemotes
 import git4idea.repo.GitRemote
 import git4idea.repo.GitRepository
 import git4idea.repo.GitRepositoryManager
+import git4idea.repo.asSubmodule
 import git4idea.ui.branch.BranchGroupingAction
 import git4idea.ui.branch.GitBranchManager
 import git4idea.ui.branch.createOrCheckoutNewBranch
+import git4idea.ui.branch.hasAnyRemotes
 import git4idea.ui.branch.hasRemotes
 import git4idea.ui.branch.isTrackingInfosExist
 import git4idea.ui.branch.updateBranches
+import git4idea.update.GitUpdateExecutionProcess
 import org.jetbrains.annotations.Nls
 import java.util.Locale
 import java.util.function.Supplier
@@ -102,6 +109,12 @@ internal object BranchesDashboardActions {
       arrayListOf<AnAction>(ActionManager.getInstance().getAction("Git.Configure.Remotes")).toTypedArray()
   }
 
+  class RepositoryActions : ActionGroup(), DumbAware {
+
+    override fun getChildren(e: AnActionEvent?): Array<AnAction> =
+      arrayOf(UpdateSelectedRepositoriesAction(), FetchSelectedRepositoriesAction())
+  }
+
   object BranchActionsBuilder {
 
     @RequiresBackgroundThread
@@ -119,6 +132,7 @@ internal object BranchesDashboardActions {
         selectedNodes.size == selectedRefs.size && selectedRefs.size > 1 -> MultipleLocalBranchActions()
         selectedNodes.isNotEmpty() && selectedRemotes.size == selectedNodes.size ->
           if (selectedRemotes.size == 1) GroupActions() else MultipleGroupActions()
+        selection.onlyRepositoriesSelected -> RepositoryActions()
         (selectedNodes.singleOrNull() as? BranchNodeDescriptor.TopLevelGroup)?.refType == GitBranchType.REMOTE ->
           RemoteGlobalActions()
         else -> null
@@ -179,7 +193,19 @@ internal object BranchesDashboardActions {
     override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
 
     override fun update(e: AnActionEvent) {
-      val enabledAndVisible = e.project?.let(::hasRemotes) ?: false
+      val project = e.project
+      val selection = e.getData(GIT_BRANCHES_TREE_SELECTION)
+      if (project != null && selection != null && selection.selectedBranches.isEmpty() && selection.onlyRepositoriesSelected) {
+        val repositories = selection.selectedRepositories
+        val enabledAndVisible = hasAnyRemotes(repositories)
+        e.presentation.isEnabledAndVisible = enabledAndVisible
+        if (enabledAndVisible) {
+          updateRepositoriesPresentation(e, project, repositories)
+        }
+        return
+      }
+
+      val enabledAndVisible = project?.let(::hasRemotes) ?: false
       e.presentation.isEnabledAndVisible = enabledAndVisible
 
       if (enabledAndVisible) {
@@ -212,11 +238,113 @@ internal object BranchesDashboardActions {
       val selection = e.getData(GIT_BRANCHES_TREE_SELECTION) ?: return
 
       val branches = selection.selectedBranches
+      if (branches.isEmpty() && selection.onlyRepositoriesSelected) {
+        launchUpdateForRepositories(project, selection.selectedRepositories)
+        return
+      }
+
       val repositories = selection.repositoriesOfSelectedBranches
       val branchNames = branches.map(BranchInfo::branchName)
 
       updateBranches(project, repositories, branchNames)
     }
+  }
+
+  class UpdateSelectedRepositoriesAction : DumbAwareAction(
+    messagePointer("action.Git.Log.Branches.Update.Repositories.text"),
+    AllIcons.Actions.CheckOut,
+  ) {
+    override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
+
+    override fun update(e: AnActionEvent) {
+      val project = e.project
+      val repositories = e.getData(GIT_BRANCHES_TREE_SELECTION)?.selectedRepositories.orEmpty()
+      if (project == null || repositories.isEmpty() || !hasAnyRemotes(repositories)) {
+        e.presentation.isEnabledAndVisible = false
+        return
+      }
+      e.presentation.isVisible = true
+      updateRepositoriesPresentation(e, project, repositories)
+    }
+
+    override fun actionPerformed(e: AnActionEvent) {
+      val project = e.project ?: return
+      val repositories = e.getData(GIT_BRANCHES_TREE_SELECTION)?.selectedRepositories.orEmpty()
+      if (repositories.isEmpty()) return
+      launchUpdateForRepositories(project, repositories)
+    }
+  }
+
+  class FetchSelectedRepositoriesAction : DumbAwareAction(
+    messagePointer("action.Git.Log.Branches.Fetch.Repositories.text"),
+    AllIcons.Vcs.Fetch,
+  ) {
+    override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
+
+    override fun update(e: AnActionEvent) {
+      val project = e.project
+      val repositories = e.getData(GIT_BRANCHES_TREE_SELECTION)?.selectedRepositories.orEmpty()
+      if (project == null || repositories.isEmpty() || !hasAnyRemotes(repositories)) {
+        e.presentation.isEnabledAndVisible = false
+        return
+      }
+      e.presentation.isVisible = true
+      if (GitFetchSupport.fetchSupport(project).isFetchRunning) {
+        e.presentation.isEnabled = false
+        e.presentation.description = message("action.Git.Fetch.description.fetch.in.progress")
+      }
+      else {
+        e.presentation.isEnabled = true
+        e.presentation.description = message("action.Git.Log.Branches.Fetch.Repositories.description", repositories.size)
+      }
+    }
+
+    override fun actionPerformed(e: AnActionEvent) {
+      val project = e.project ?: return
+      val repositories = e.getData(GIT_BRANCHES_TREE_SELECTION)?.selectedRepositories.orEmpty()
+      if (repositories.isEmpty()) return
+      GitVcs.runInBackground(object : Task.Backgroundable(project, message("fetching"), true) {
+        var result: GitFetchResult? = null
+
+        override fun run(indicator: ProgressIndicator) {
+          result = GitFetchSupport.fetchSupport(project).fetchAllRemotes(repositories)
+        }
+
+        override fun onFinished() {
+          result?.showNotification()
+        }
+      })
+    }
+  }
+
+  private fun updateRepositoriesPresentation(e: AnActionEvent, project: Project, repositories: List<GitRepository>) {
+    val presentation = e.presentation
+    if (GitFetchSupport.fetchSupport(project).isFetchRunning) {
+      presentation.isEnabled = false
+      presentation.description = message("action.Git.Update.Selected.description.already.running")
+      return
+    }
+    val hasUpdatableRepo = repositories.any { repo ->
+      repo.currentBranch?.findTrackedBranch(repo) != null || (!repo.isOnBranch && repo.asSubmodule() != null)
+    }
+    if (!hasUpdatableRepo) {
+      presentation.isEnabled = false
+      presentation.description = message("action.Git.Log.Branches.Update.Repositories.description.tracking.not.configured", repositories.size)
+      return
+    }
+    val updateMethodName = GitVcsSettings.getInstance(project).updateMethod.name.lowercase(Locale.getDefault())
+    presentation.isEnabled = true
+    presentation.description = message("action.Git.Log.Branches.Update.Repositories.description", repositories.size, updateMethodName)
+  }
+
+  private fun launchUpdateForRepositories(project: Project, repositories: List<GitRepository>) {
+    if (repositories.isEmpty()) return
+    GitUpdateExecutionProcess.launchUpdate(
+      project,
+      repositories,
+      null,
+      GitVcsSettings.getInstance(project).updateMethod,
+    )
   }
 
   class DeleteBranchAction : RefActionBase(
