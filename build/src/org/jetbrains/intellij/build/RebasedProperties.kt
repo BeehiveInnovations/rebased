@@ -158,8 +158,9 @@ open class RebasedProperties(private val communityHomeDir: Path) : JetBrainsProd
 
   override fun createMacCustomizer(projectHome: Path): MacDistributionCustomizer = ideaCommunityMacCustomizer(communityHomeDir)
 
+  // Keep a stable settings selector across local builds and version bumps so saved projects and preferences are never lost.
   override fun getSystemSelector(appInfo: ApplicationInfoProperties, buildNumber: String): String {
-    return "IdeaIC${appInfo.majorVersion}.${appInfo.minorVersionMainPart}"
+    return "IdeaIC1.1"
   }
 
   override fun getBaseArtifactName(appInfo: ApplicationInfoProperties, buildNumber: String): String = "rebased"
